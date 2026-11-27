@@ -59,16 +59,10 @@ Puppet::Reports.register_report(:tagmail) do
         true if neg.find { |tag| log.tagged?(tag) }
       end
 
-      # Check if the only messages are:
-      # - Requesting catalog from ...
-      # - Applied catalog in ... seconds
-      # And do not spam in that case.
-      count_changes = messages.length # returns 0..2 if we are going to not print, and larger numbers otherwise.
-      count_changes -= 1 if count_changes <= 5 && messages[-1].to_report =~ %r{Applied\ catalog\ in\ .*\ seconds}
-      # Only present after https://github.com/puppetlabs/puppet/pull/9126
-      count_changes -= 1 if count_changes <= 5 && messages[0].to_report =~ %r{Requesting\ catalog\ from\ [^[:space:]]+\ \([0-9a-f.:]+\)}
-
-      if count_changes <= 0
+      # The report already contains the whole run, so no global log buffering is
+      # needed. Keep lifecycle notices as context if any other message matches
+      # this recipient, but do not send mail containing only routine notices.
+      if messages.all? { |log| catalog_lifecycle_log?(log) }
         Puppet.info "No messages to report to #{emails.join(',')}"
         next
       else
@@ -77,6 +71,11 @@ Puppet::Reports.register_report(:tagmail) do
     end
 
     matching_logs
+  end
+
+  def catalog_lifecycle_log?(log)
+    log.level.to_s == 'notice' && log.source == 'Puppet' &&
+      log.message.match?(%r{\A(?:Requesting catalog from |Catalog compiled by |Applied catalog in )})
   end
 
   # Load the config file
@@ -224,36 +223,10 @@ Puppet::Reports.register_report(:tagmail) do
       return
     end
 
-    metrics = begin
-                raw_summary || {}
-              rescue StandardError
-                {}
-              end
-    metrics['resources'] = begin
-                             metrics['resources'] || {}
-                           rescue StandardError
-                             {}
-                           end
-    metrics['events'] = begin
-                          metrics['events'] || {}
-                        rescue StandardError
-                          {}
-                        end
-
-    # Check for 'err' level logs, which indicates failed catalog
-    logs_err = logs.index { |x| x.level.to_s == 'err' }
-
-    # Altering to "(metrics['resources']['out_of_sync'] ).zero?" from "metrics['resources']['out_of_sync'] == 0" as causes tests to fail due to 'nil:NilClass' errors.
-    if logs_err.nil? && metrics['resources']['out_of_sync'] == 0 && metrics['resources']['changed'] == 0 && metrics['events']['audit'].nil?
-
-      Puppet.notice 'Not sending tagmail report; no changes'
-      return
-    end
-    Puppet.notice "Sending tagmail because logs_err.nil?=#{logs_err.nil?} out_of_sync=#{metrics['resources']['out_of_sync']} changed=#{metrics['resources']['changed']} audit.nil?=#{metrics['events']['audit'].nil?}"
-
     taglists = parse(File.read(tagmail_conf_file))
 
-    # Now find any appropriately tagged messages.
+    # Decide from the matched logs, since even an unchanged run can contain
+    # warnings, failures, or explicit notices that need reporting.
     reports = match(taglists)
     # And send if there is work to do
     send(reports) unless reports.empty?

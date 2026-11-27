@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file. The format 
 
 - SMTP authentication & TLS support [\#243](https://github.com/puppetlabs/puppetlabs-tagmail/pull/243) ([robbat2](https://github.com/robbat2))
 
+### Fixed
+
+- Suppress email containing only catalog lifecycle notices, including `Catalog compiled by`, regardless of their order or count. Preserve all matching context when other messages are present, and report matching warnings and notices even when resource metrics show no changes.
+
 ## [v4.1.0](https://github.com/puppetlabs/puppetlabs-tagmail/tree/v4.1.0) (2021-08-25)
 
 [Full Changelog](https://github.com/puppetlabs/puppetlabs-tagmail/compare/v4.0.0...v4.1.0)

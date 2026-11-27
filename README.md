@@ -109,6 +109,18 @@ all: me@example.com
 webserver, !mailserver: httpadmins@example.com, you@example.com
 ```
 
+Tagmail suppresses mail when a recipient's matching logs contain only Puppet's
+routine notice messages beginning with `Requesting catalog from `,
+`Catalog compiled by `, or `Applied catalog in `. If any other message matches,
+the email includes all matching messages, including those lifecycle notices as
+context. Filtering is applied separately for each tagmap entry, after positive
+and negative tags. Resource messages and warnings or errors are not treated as
+routine lifecycle notices. Matching notices and warnings are reported even when
+the run's resource metrics show no changes.
+
+This affects tagmail email only; it does not change the agent's console logs,
+log levels, or reports sent to other processors.
+
 ## Limitations
 
 For an extensive list of supported operating systems, see [metadata.json](https://github.com/puppetlabs/puppetlabs-tagmail/blob/main/metadata.json)

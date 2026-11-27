@@ -91,6 +91,85 @@ describe tagmail do
     end
   end
 
+  describe 'when matching catalog lifecycle logs' do
+    let(:recipients) { ['abuse@domain.com'] }
+    let(:taglists) { [[recipients, ['all'], []]] }
+    let(:lifecycle_logs) do
+      [
+        'Requesting catalog from puppet.example.com (2001:db8::1)',
+        'Catalog compiled by puppet.example.com',
+        'Applied catalog in 0.12 seconds',
+      ].map { |message| Puppet::Util::Log.new(level: :notice, message: message) }
+    end
+
+    before(:each) do
+      lifecycle_logs.each { |log| processor << log }
+    end
+
+    it 'suppresses mail containing only the three lifecycle notices' do
+      expect(processor.match(taglists)).to eq([])
+    end
+
+    it 'suppresses any subset, ordering, or number of lifecycle notices' do
+      [[], [lifecycle_logs.last], lifecycle_logs.reverse, lifecycle_logs * 3].each do |logs|
+        allow(processor).to receive(:logs).and_return(logs)
+        expect(processor.match(taglists)).to eq([])
+      end
+    end
+
+    it 'accepts catalog requests without an IP address' do
+      processor << Puppet::Util::Log.new(level: :notice, message: 'Requesting catalog from puppet.example.com')
+      expect(processor.match(taglists)).to eq([])
+    end
+
+    [:debug, :info, :notice, :warning, :err, :alert, :emerg, :crit].each do |level|
+      it "retains the complete log context when another #{level} message matches" do
+        processor << Puppet::Util::Log.new(level: level, message: 'Something to report')
+        expect(processor.match(taglists)).to eq([[recipients, processor.logs.map(&:to_report).join("\n")]])
+      end
+    end
+
+    [:warning, :err, :alert, :emerg, :crit].each do |level|
+      it "does not suppress lifecycle text logged at #{level}" do
+        processor << Puppet::Util::Log.new(level: level, message: lifecycle_logs.first.message)
+        expect(processor.match(taglists)).not_to be_empty
+      end
+    end
+
+    it 'does not mistake resource notices for lifecycle notices' do
+      processor << Puppet::Util::Log.new(level: :notice, source: '/Stage[main]/Notify[test]/message', message: lifecycle_logs.last.message)
+      expect(processor.match(taglists)).not_to be_empty
+    end
+
+    it 'does not match lifecycle text embedded in another message' do
+      processor << Puppet::Util::Log.new(level: :notice, message: "Problem: #{lifecycle_logs.last.message}")
+      expect(processor.match(taglists)).not_to be_empty
+    end
+
+    it 'retains lifecycle messages logged at info when requested by the tagmap' do
+      log = Puppet::Util::Log.new(level: :info, message: lifecycle_logs.last.message)
+      allow(processor).to receive(:logs).and_return([log])
+      expect(processor.match(taglists)).to eq([[recipients, log.to_report]])
+    end
+
+    it 'decides separately for each recipient after positive and negative tag filtering' do
+      change = Puppet::Util::Log.new(level: :notice, message: 'Changed a resource', tags: ['changed'])
+      processor << change
+      taglists = [
+        [recipients, ['all'], ['changed']],
+        [['changes@domain.com'], ['changed'], []],
+        [['notices@domain.com'], ['notice'], []],
+        [['absent@domain.com'], ['absent'], []],
+      ]
+
+      expect(processor.match(taglists)).to eq([
+        [['changes@domain.com'], change.to_report],
+        [['notices@domain.com'], processor.logs.map(&:to_report).join("\n")],
+      ])
+      expect(processor.logs).to eq(lifecycle_logs + [change])
+    end
+  end
+
   describe 'the behavior of tagmail.process' do
     let(:processor) do
       processor = Puppet::Transaction::Report.new('apply')
@@ -114,56 +193,91 @@ describe tagmail do
       end
 
       it 'sends email if there are changes' do
-        allow(processor).to receive(:send).with([[['user@domain.com'], message]])
+        expect(processor).to receive(:send).with([[['user@domain.com'], message]])
         allow(processor).to receive(:raw_summary).and_return('resources' => { 'changed' => 1, 'out_of_sync' => 0 }, 'events' => { 'audit' => nil })
 
         processor.process(my_fixture('tagmail_email.conf'))
       end
 
       it 'sends email if there are resources out of sync' do
-        allow(processor).to receive(:send).with([[['user@domain.com'], message]])
+        expect(processor).to receive(:send).with([[['user@domain.com'], message]])
         allow(processor).to receive(:raw_summary).and_return('resources' => { 'changed' => 0, 'out_of_sync' => 1 }, 'events' => { 'audit' => nil })
 
         processor.process(my_fixture('tagmail_email.conf'))
       end
 
       it 'sends email if there are audit failure' do
-        allow(processor).to receive(:send).with([[['user@domain.com'], message]])
+        expect(processor).to receive(:send).with([[['user@domain.com'], message]])
         allow(processor).to receive(:raw_summary).and_return('resources' => { 'changed' => 1, 'out_of_sync' => 0 }, 'events' => { 'audit' => 1 })
 
         processor.process(my_fixture('tagmail_email.conf'))
       end
 
-      it 'does not send email if no changes or resources out of sync or no audit failure' do
-        allow(processor).to receive(:send).never
+      it 'sends explicit notices even if the metrics report no changes' do
+        expect(processor).to receive(:send).with([[['user@domain.com'], message]])
         allow(processor).to receive(:raw_summary).and_return('resources' => { 'changed' => 0, 'out_of_sync' => 0 }, 'events' => { 'audit' => nil })
 
         processor.process(my_fixture('tagmail_email.conf'))
       end
 
-      it 'logs a message if no changes or resources out of sync or no audit failure' do
-        allow(processor).to receive(:send).never
+      it 'does not log a notice about its own decision to send mail' do
+        allow(processor).to receive(:send)
         allow(processor).to receive(:raw_summary).and_return('resources' => { 'changed' => 0, 'out_of_sync' => 0 }, 'events' => { 'audit' => nil })
 
-        expect(Puppet).to receive(:notice).with('Not sending tagmail report; no changes')
+        expect(Puppet).not_to receive(:notice)
         processor.process(my_fixture('tagmail_email.conf'))
       end
 
       it 'sends email if raw_summary is not defined' do
-        allow(processor).to receive(:send).with([[['user@domain.com'], message]])
+        expect(processor).to receive(:send).with([[['user@domain.com'], message]])
         allow(processor).to receive(:raw_summary).and_return(nil)
         processor.process(my_fixture('tagmail_email.conf'))
       end
 
       it 'sends email if there are no resource metrics' do
-        allow(processor).to receive(:send).with([[['user@domain.com'], message]])
+        expect(processor).to receive(:send).with([[['user@domain.com'], message]])
         allow(processor).to receive(:raw_summary).and_return('resources' => nil)
         processor.process(my_fixture('tagmail_email.conf'))
       end
 
       it 'sends email if there are no events metrics' do
-        allow(processor).to receive(:send).with([[['user@domain.com'], message]])
+        expect(processor).to receive(:send).with([[['user@domain.com'], message]])
         allow(processor).to receive(:raw_summary).and_return('events' => nil)
+        processor.process(my_fixture('tagmail_email.conf'))
+      end
+    end
+
+    context 'when metrics report no changes' do
+      before(:each) do
+        allow(processor).to receive(:raw_summary).and_return('resources' => { 'changed' => 0, 'out_of_sync' => 0 }, 'events' => {})
+      end
+
+      [:warning, :err, :alert, :emerg, :crit].each do |level|
+        it "sends matching #{level} messages" do
+          log = Puppet::Util::Log.new(level: level, message: 'Run needs attention', tags: ['secure'])
+          processor << log
+          expect(processor).to receive(:send).with([[['user@domain.com'], log.to_report]])
+          processor.process(my_fixture('tagmail_email.conf'))
+        end
+      end
+    end
+
+    context 'when only lifecycle notices match' do
+      before(:each) do
+        ['Requesting catalog from puppet.example.com', 'Catalog compiled by puppet.example.com', 'Applied catalog in 0.12 seconds'].each do |message|
+          processor << Puppet::Util::Log.new(level: :notice, message: message, tags: ['secure'])
+        end
+      end
+
+      it 'sends no email even if metrics are unavailable' do
+        allow(processor).to receive(:raw_summary).and_return(nil)
+        expect(processor).not_to receive(:send)
+        processor.process(my_fixture('tagmail_email.conf'))
+      end
+
+      it 'sends no email even if metrics report changes' do
+        allow(processor).to receive(:raw_summary).and_return('resources' => { 'changed' => 1 })
+        expect(processor).not_to receive(:send)
         processor.process(my_fixture('tagmail_email.conf'))
       end
     end
